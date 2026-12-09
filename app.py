@@ -85,182 +85,147 @@ def predict_job(job_details):
         prediction = "Likely Genuine Job"
 
     return prediction, score
-    
+
 # ---------------- USER-FRIENDLY FEATURE EXPLANATIONS ----------------
 
-def explain_feature(feature_name):
-    """Convert meaningful model features into clear explanations."""
-
-    name = str(feature_name).lower().strip()
-
-    # Structured numeric features
-    numeric_labels = {
-        "has_company_logo": "The dataset indicates that a company logo is provided. This alone does not verify the employer.",
-        "has_questions": "The posting includes screening questions. This does not guarantee that the employer is genuine.",
-        "telecommuting": "The role is marked as suitable for remote work.",
-    }
-
-    if name.startswith("numeric__"):
-        field = name.replace("numeric__", "", 1)
-        return numeric_labels.get(field)
-
-    # Structured categorical features
-    if name.startswith("categorical__"):
-        encoded_value = name.replace("categorical__", "", 1)
-
-        field_labels = {
-            "required_experience": "required experience",
-            "required_education": "education requirement",
-            "employment_type": "employment type",
-            "salary_range": "salary range",
-            "location": "location",
-            "industry": "industry",
-            "function": "job function"
-        }
-
-        for field in sorted(field_labels, key=len, reverse=True):
-            prefix = field + "_"
-
-            if encoded_value.startswith(prefix):
-                value = encoded_value[len(prefix):].replace("_", " ")
-                return (
-                    f"The listed {field_labels[field]} is: {value}."
-                )
-
-        return None
-
-    # Meaningful text features only.
-    text_explanations = {
-        "entry": "The posting refers to entry-level work. Check whether the responsibilities and pay are realistic.",
-        "entry level": "The posting is aimed at entry-level applicants.",
-        "earn": "The posting discusses potential earnings. Verify the advertised compensation.",
-        "earning": "The posting discusses potential earnings. Verify the advertised compensation.",
-        "income": "The posting makes claims about income. Check whether the amount and conditions are clearly explained.",
-        "guaranteed": "The posting uses a guarantee-related claim. Check exactly what is being guaranteed.",
-        "guaranteed selection": "The posting promises selection. Genuine employers normally use a screening process.",
-        "registration": "The posting refers to registration. Check whether any payment is being requested.",
-        "fee": "The posting refers to a fee. Verify the purpose and recipient before making any payment.",
-        "registration fee": "The posting mentions a registration fee. Verify the employer independently before paying.",
-        "application fee": "The posting mentions an application fee. Be cautious about paying to apply for a job.",
-        "processing fee": "The posting mentions a processing fee. Verify this requirement independently.",
-        "training fee": "The posting mentions a training fee. Check whether the training provider and charges are legitimate.",
-        "refundable": "The posting describes a payment as refundable. A refund promise does not guarantee safety.",
-        "payment": "The posting refers to payment. Check whether applicants are being asked to pay money.",
-        "deposit": "The posting refers to a deposit. Verify why an applicant would need to pay it.",
-        "interview": "The posting discusses an interview. Check whether the recruitment process is clearly described.",
-        "no interview": "The posting says an interview is not required. Verify the employer and selection process.",
-        "experience": "The posting specifies or discusses work experience.",
-        "remote": "The position is described as remote. Remote work alone does not establish legitimacy.",
-        "salary": "The posting includes salary-related information. Compare it with the role and responsibilities.",
-        "urgent": "The posting uses urgent hiring language. Check whether it is pressuring applicants to act quickly.",
-        "online": "The posting describes online work. Verify the actual duties and employer.",
-        "recruitment": "The posting discusses recruitment-related information."
-    }
-
-    readable_name = name.replace("_", " ")
-
-    # Prefer longer, more meaningful phrases.
-    for phrase in sorted(text_explanations, key=len, reverse=True):
-        if readable_name == phrase:
-            return text_explanations[phrase]
-
-    # Ignore generic words and unhelpful fragments.
-    return None
-
-
 def get_feature_explanations(job_details):
+
     features = prepare_job_features(job_details)
 
-    text_names = list(
-        tfidf_vectorizer.get_feature_names_out()
-    )
-
-    structured_names = list(
-        structured_preprocessor.get_feature_names_out()
-    )
-
-    feature_names = text_names + structured_names
+    text_names = list(tfidf_vectorizer.get_feature_names_out())
+    text_count = len(text_names)
 
     coefficients = svm_combined_model.coef_[0]
-    active_values = features.toarray()[0]
 
-    contributions = active_values * coefficients
-
-    if len(feature_names) != len(contributions):
+    if len(coefficients) != features.shape[1]:
         return """
         <div class="explanation-grid">
             <div class="explanation-card">
-                <p>We could not prepare the explanation for this posting.</p>
+                <h3>Model Interpretation</h3>
+                <p>Unable to prepare the feature explanations.</p>
             </div>
         </div>
         """
 
-    active_indices = np.where(active_values != 0)[0]
+    # Use only text features for directional explanations.
+    # Structured features will be displayed separately.
+    text_values = features[:, :text_count].toarray()[0]
+    text_coefficients = coefficients[:text_count]
+
+    contributions = text_values * text_coefficients
 
     fraud_features = [
-        (feature_names[i], contributions[i])
-        for i in active_indices
-        if contributions[i] > 0
+        (text_names[i], contributions[i])
+        for i in range(text_count)
+        if text_values[i] != 0 and contributions[i] > 0
     ]
 
     genuine_features = [
-        (feature_names[i], contributions[i])
-        for i in active_indices
-        if contributions[i] < 0
+        (text_names[i], contributions[i])
+        for i in range(text_count)
+        if text_values[i] != 0 and contributions[i] < 0
     ]
 
     fraud_features.sort(key=lambda x: x[1], reverse=True)
     genuine_features.sort(key=lambda x: x[1])
 
-    def make_list(items):
-        readable_items = []
-        seen = set()
+    def make_feature_list(items, direction):
 
-        for name, value in items:
-            explanation = explain_feature(name)
-
-            if explanation and explanation not in seen:
-                readable_items.append(explanation)
-                seen.add(explanation)
-
-        if not readable_items:
+        if not items:
             return (
-                "<li><span>No specific, meaningful model signals "
+                "<li><span>No significant text features "
                 "were available in this group.</span></li>"
             )
 
         output = ""
+        seen = set()
+        count = 0
 
-        for explanation in readable_items[:5]:
-            safe_explanation = html.escape(explanation)
-            output += f"<li><span>{safe_explanation}</span></li>"
+        for feature, contribution in items:
+
+            readable_feature = str(feature).replace("_", " ").strip()
+
+            if not readable_feature or readable_feature in seen:
+                continue
+
+            seen.add(readable_feature)
+
+            output += (
+                "<li><span><strong>"
+                + html.escape(readable_feature)
+                + "</strong><br>"
+                + direction
+                + "</span></li>"
+            )
+
+            count += 1
+
+            if count >= 5:
+                break
+
+        if count == 0:
+            return "<li><span>No meaningful text signals found.</span></li>"
 
         return output
 
-    # Collect the original job-posting text for separate risk checks.
-    def collect_text(value):
-        if isinstance(value, dict):
-            return " ".join(
-                collect_text(item) for item in value.values()
-            )
+    # Display structured information neutrally.
+    # These details are NOT labelled as proof of fraud or genuineness.
 
-        if isinstance(value, (list, tuple, set)):
-            return " ".join(
-                collect_text(item) for item in value
-            )
+    structured_labels = {
+        "location": "Job location",
+        "salary_range": "Salary range",
+        "employment_type": "Employment type",
+        "required_experience": "Required experience",
+        "required_education": "Education requirement",
+        "industry": "Industry",
+        "function": "Job function",
+        "telecommuting": "Remote work",
+        "has_company_logo": "Company logo available",
+        "has_questions": "Screening questions available"
+    }
 
-        if value is None:
-            return ""
+    structured_html = ""
+    
+    for field, label in structured_labels.items():
 
-        return str(value)
+        value = job_details.get(field)
 
-    job_text = collect_text(job_details)
+        if value is None or str(value).strip() == "":
+            continue
 
-    # These are additional review checks, not SVM contributions.
+        if field in [
+            "telecommuting",
+            "has_company_logo",
+            "has_questions"
+        ]:
+            value = "Yes" if str(value) == "1" else "No"
+
+        structured_html += (
+            "<li><span><strong>"
+            + html.escape(label)
+            + ":</strong> "
+            + html.escape(str(value))
+            + "</span></li>"
+        )
+
+    if not structured_html:
+        structured_html = "<li><span>No additional details provided.</span></li>"
+
+    # Additional wording checks.
+    # These checks are separate from SVM feature contributions.
+
+    job_text = " ".join([
+        str(job_details.get("title", "")),
+        str(job_details.get("company_profile", "")),
+        str(job_details.get("description", "")),
+        str(job_details.get("requirements", "")),
+        str(job_details.get("benefits", ""))
+    ])
+
     risk_checks = [
         (
             r"\b(registration|application|processing|training)\s+fee\b",
-            "Possible application or registration fee",
+            "Application or registration fee",
             "The posting mentions a fee connected with applying or joining. Verify the employer independently before paying."
         ),
         (
@@ -275,7 +240,7 @@ def get_feature_explanations(job_details):
         ),
         (
             r"\brefundable\s+(registration|application|processing)\s+fee\b",
-            "Refundable payment claim",
+            "Refundable fee claim",
             "Calling a fee refundable does not guarantee that the money will be returned."
         ),
         (
@@ -285,31 +250,29 @@ def get_feature_explanations(job_details):
         )
     ]
 
+    review_html = ""
     review_items = []
-    seen_checks = set()
 
     for pattern, heading, explanation in risk_checks:
-        if re.search(pattern, job_text, re.IGNORECASE):
-            if heading not in seen_checks:
-                review_items.append((heading, explanation))
-                seen_checks.add(heading)
 
-    review_html = ""
+        if re.search(pattern, job_text, re.IGNORECASE):
+            review_items.append((heading, explanation))
 
     if review_items:
+
         review_html = """
         <div class="explanation-card fraud-signals">
-            <h3>Important details to review</h3>
+            <h3>Additional details to review</h3>
             <p>
-                These additional wording checks found potentially
-                concerning details in the posting. They are separate
-                from the SVM contribution calculation and are not
-                proof of fraud.
+                These wording checks identified details worth reviewing.
+                They are separate from the SVM model contributions
+                and are not proof of fraud.
             </p>
             <ul>
         """
 
         for heading, explanation in review_items:
+
             review_html += (
                 "<li><span><strong>"
                 + html.escape(heading)
@@ -327,35 +290,64 @@ def get_feature_explanations(job_details):
     <div class="explanation-grid">
 
         <div class="explanation-card fraud-signals">
-            <h3>Why the model leaned toward fraud</h3>
+
+            <h3>Text signals toward potentially fraudulent</h3>
+
             <p>
-                These meaningful features contributed toward the
-                potentially fraudulent classification. They are
-                signals to review, not proof of fraud.
+                These words or phrases from the posting pushed the
+                model score toward the fraudulent class.
+                They are not proof of fraud.
             </p>
-            <ul>{make_list(fraud_features)}</ul>
+
+            <ul>
+                {make_feature_list(
+                    fraud_features,
+                    "This text feature contributed toward the fraudulent classification."
+                )}
+            </ul>
+
         </div>
 
         <div class="explanation-card genuine-signals">
-            <h3>What moved the model toward genuine</h3>
+
+            <h3>Text signals toward likely genuine</h3>
+
             <p>
-                These features contributed toward the likely genuine
-                classification. They do not prove that the employer
-                or job is safe.
+                These words or phrases pushed the model score
+                toward the genuine class. They do not prove
+                that the employer is safe.
             </p>
-            <ul>{make_list(genuine_features)}</ul>
+
+            <ul>
+                {make_feature_list(
+                    genuine_features,
+                    "This text feature contributed toward the genuine classification."
+                )}
+            </ul>
+
+        </div>
+
+        <div class="explanation-card">
+
+            <h3>Job details considered</h3>
+
+            <p>
+                These are the structured details supplied for analysis.
+                They are displayed separately, not treated as proof
+                of fraud or genuineness.
+            </p>
+
+            <ul>
+                {structured_html}
+            </ul>
+
         </div>
 
         {review_html}
 
     </div>
     """
-
-
 # ---------------- SCANNER ANIMATION ----------------
-
-# ---------------- SCANNER ANIMATION ----------------
-
 def start_scanning():
     return """
     <div class="scanner-area">
